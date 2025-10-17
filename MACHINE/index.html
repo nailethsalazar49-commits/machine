@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"/>
+  <title>Registro de Asistencia - TM</title>
+
+  <!-- Versión fijada y archivo "dist" que sí exponen la API esperada -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.4/dist/teachablemachine-image.min.js"></script>
+  <script>
+    // Alias conveniente
+    const tmImage = window.tmImage;
+  </script>
+
+  <style>
+    body { font-family: Arial, sans-serif; padding: 12px; }
+    video, canvas { border: 2px solid #333; margin-top: 10px; display:block; }
+    #status { margin-top:10px; font-weight:600; }
+  </style>
+</head>
+<body>
+  <h2>Reconocimiento de Estudiantes</h2>
+  <div id="status">Iniciando...</div>
+  <video id="webcam" autoplay playsinline width="320" height="240"></video>
+  <canvas id="canvas" width="320" height="240" style="display:none;"></canvas>
+
+  <script>
+    const URL = "./tm-my-image-model/"; // ruta a tu carpeta del modelo
+    const statusEl = document.getElementById("status");
+
+    function showStatus(msg, isError=false) {
+      statusEl.textContent = msg;
+      statusEl.style.color = isError ? "red" : "green";
+      console.log(msg);
+    }
+
+    async function init() {
+      try {
+        // 1) Comprobaciones básicas
+        if (typeof tmImage === "undefined") {
+          showStatus("Error: window.tmImage no está definido. Revisa que el script de Teachable Machine se haya cargado.", true);
+          console.log("window.tmImage =", window.tmImage);
+          return;
+        }
+        if (typeof tmImage.load !== "function") {
+          showStatus("Error: tmImage.load no existe. Versión inválida de la librería o archivo no cargado.", true);
+          console.log("tmImage keys:", Object.keys(tmImage));
+          return;
+        }
+
+        // 2) Comprobar que model.json y metadata.json sean accesibles (evita errores 404)
+        showStatus("Comprobando accesibilidad de model.json y metadata.json...");
+        const [modelResp, metaResp] = await Promise.all([
+          fetch(URL + "model.json"),
+          fetch(URL + "metadata.json")
+        ]);
+        if (!modelResp.ok || !metaResp.ok) {
+          showStatus(`No se puede acceder a model.json o metadata.json (status: ${modelResp.status}, ${metaResp.status}). Revisa la ruta ./tm-my-image-model/`, true);
+          console.log("model.json status:", modelResp.status, "metadata.json status:", metaResp.status);
+          return;
+        }
+
+        // 3) Cargar modelo
+        showStatus("Cargando modelo...");
+        const model = await tmImage.load(URL + "model.json", URL + "metadata.json");
+        showStatus("Modelo cargado correctamente. Iniciando cámara...");
+
+        // 4) Abrir cámara
+        const video = document.getElementById("webcam");
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        video.srcObject = stream;
+        await new Promise(resolve => video.onloadeddata = resolve);
+        showStatus("Cámara activa. Ejecutando predicciones...");
+
+        // 5) Loop de predicción
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
+
+        async function loop() {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const prediction = await model.predict(canvas);
+          const best = prediction.reduce((a,b) => a.probability > b.probability ? a : b);
+
+          if (best && best.probability > 0.90) {
+            console.log("Detectado:", best.className, "prob:", best.probability);
+            // Evita saturar el servidor: puedes añadir un debounce o marcar timestamp
+            fetch("http://127.0.0.1/media_tecnica/MACHINE/registrar.php", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ estudiante: best.className })
+            })
+            .then(r => r.json())
+            .then(d => console.log("Respuesta servidor:", d))
+            .catch(e => console.error("Error al llamar registrar.php:", e));
+          }
+
+          requestAnimationFrame(loop);
+        }
+        loop();
+
+      } catch (err) {
+        console.error(err);
+        showStatus("Error general: " + err.message, true);
+      }
+    }
+
+    init();
+    console.log("Clase detectada:", best.className, typeof best.className);
+
+  </script>
+</body>
+</html>
